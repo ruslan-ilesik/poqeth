@@ -40,7 +40,7 @@ contract Utils {
     ) public pure returns (bytes memory) {
         bytes memory out = new bytes(input.length);
         assembly ("memory-safe") {
-            let inputLength := calldatasize()
+            let inputLength := input.length
             let outPtr := add(out, 0x20)
 
             for {
@@ -273,8 +273,9 @@ contract Utils {
         uint d,
         uint32 coef
     ) public pure returns (uint32[] memory) {
-        for (uint i = s; i < (par.k * par.o) + 1; ++i) {
-            matrix[d * 64 + i] += matrix[s * 64 + i] * coef;
+        uint32 prime = uint32(par.prime);
+        for (uint i = 0; i < (par.k * par.o) + 1; ++i) {
+            matrix[d * 64 + i] = (matrix[d * 64 + i] + matrix[s * 64 + i] * coef) % prime;
         }
         return matrix;
     }

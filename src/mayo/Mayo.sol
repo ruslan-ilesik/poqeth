@@ -13,6 +13,83 @@ contract Mayo {
         utils = new Utils(params);
     }
 
+    function _linearCombination(
+        bytes memory vecs,
+        uint vecsOffset,
+        bytes memory coeffs,
+        uint coeffsOffset,
+        uint len,
+        uint prime,
+        uint m
+    ) internal pure returns (bytes memory out) {
+        out = new bytes(m);
+        assembly ("memory-safe") {
+            let accumulators := mload(0x40)
+            mstore(0x40, add(accumulators, mul(m, 0x20)))
+
+            for { let j := 0 } lt(j, m) { j := add(j, 1) } {
+                mstore(add(accumulators, mul(j, 0x20)), 0)
+            }
+
+            let vecsBase := add(add(vecs, 0x20), vecsOffset)
+            let coeffsBase := add(add(coeffs, 0x20), coeffsOffset)
+
+            for { let i := 0 } lt(i, len) { i := add(i, 1) } {
+                let coeffVal := byte(0, mload(add(coeffsBase, i)))
+                let rowBase := add(vecsBase, mul(i, m))
+                for { let j := 0 } lt(j, m) { j := add(j, 1) } {
+                    let vecVal := byte(0, mload(add(rowBase, j)))
+                    let accumIndex := add(accumulators, mul(j, 0x20))
+                    mstore(accumIndex, add(mload(accumIndex), mul(vecVal, coeffVal)))
+                }
+            }
+
+            let outPtr := add(out, 0x20)
+            for { let j := 0 } lt(j, m) { j := add(j, 1) } {
+                let accumVal := mload(add(accumulators, mul(j, 0x20)))
+                mstore8(add(outPtr, j), mod(accumVal, prime))
+            }
+        }
+    }
+
+    function _addVectorsInPlace(
+        bytes memory dst,
+        uint dstOffset,
+        bytes memory src,
+        uint srcOffset,
+        uint prime,
+        uint m
+    ) internal pure {
+        assembly ("memory-safe") {
+            let dstPtr := add(add(dst, 0x20), dstOffset)
+            let srcPtr := add(add(src, 0x20), srcOffset)
+            for { let i := 0 } lt(i, m) { i := add(i, 1) } {
+                let a := byte(0, mload(add(dstPtr, i)))
+                let b := byte(0, mload(add(srcPtr, i)))
+                mstore8(add(dstPtr, i), addmod(a, b, prime))
+            }
+        }
+    }
+
+    function _addVectors(
+        bytes memory v1,
+        bytes memory v2,
+        uint prime,
+        uint m
+    ) internal pure returns (bytes memory out) {
+        out = new bytes(m);
+        assembly ("memory-safe") {
+            let outPtr := add(out, 0x20)
+            let v1Ptr := add(v1, 0x20)
+            let v2Ptr := add(v2, 0x20)
+            for { let i := 0 } lt(i, m) { i := add(i, 1) } {
+                let a := byte(0, mload(add(v1Ptr, i)))
+                let b := byte(0, mload(add(v2Ptr, i)))
+                mstore8(add(outPtr, i), addmod(a, b, prime))
+            }
+        }
+    }
+
     function sample_oil_space(
         Params.MayoParams memory par,
         bytes memory seed,
@@ -70,59 +147,37 @@ contract Mayo {
         uint p1_counter = 0;
         for (uint i = 0; i < par.n - par.o; ++i) {
             for (uint j = 0; j < par.o; ++j) {
-                bytes memory p1_slice = new bytes(
-                    par.p1_bytes - p1_counter * par.m
-                );
-                for (uint k = 0; k < p1_slice.length; k++) {
-                    p1_slice[k] = P1[p1_counter * par.m + k];
-                }
-                bytes memory oil_space_slice = new bytes(
-                    par.oil_space_bytes - (j * (par.n - par.o) + i)
-                );
-                for (uint k = 0; k < oil_space_slice.length; k++) {
-                    oil_space_slice[k] = oil_space[
-                        (j * (par.n - par.o) + i) + k
-                    ];
-                }
-                bytes memory vec = utils.linear_combination(
-                    p1_slice,
-                    oil_space_slice,
+                bytes memory vec = _linearCombination(
+                    P1,
+                    p1_counter * par.m,
+                    oil_space,
+                    j * (par.n - par.o) + i,
                     par.n - par.o - i,
                     par.prime,
                     par.m
                 );
-                bytes memory temp_slice = new bytes(
-                    temp.length - (i * par.o + j) * par.m
+                _addVectorsInPlace(
+                    temp,
+                    (i * par.o + j) * par.m,
+                    vec,
+                    0,
+                    par.prime,
+                    par.m
                 );
-                for (uint k = 0; k < temp_slice.length; k++) {
-                    temp_slice[k] = temp[(i * par.o + j) * par.m + k];
-                }
-                temp_slice = utils.add_vectors(par, temp_slice, vec);
-                for (uint k = 0; k < temp_slice.length; k++) {
-                    temp[(i * par.o + j) * par.m + k] = temp_slice[k];
-                }
             }
             p1_counter += par.n - par.o - i;
         }
 
         for (uint i = 0; i < par.n - par.o; ++i) {
             for (uint j = 0; j < par.o; j++) {
-                bytes memory temp_slice = new bytes(
-                    temp.length - (i * par.o + j) * par.m
+                _addVectorsInPlace(
+                    temp,
+                    (i * par.o + j) * par.m,
+                    P1,
+                    p1_counter * par.m,
+                    par.prime,
+                    par.m
                 );
-                for (uint k = 0; k < temp_slice.length; k++) {
-                    temp_slice[k] = temp[(i * par.o + j) * par.m + k];
-                }
-                bytes memory p1_slice = new bytes(
-                    par.p1_bytes - p1_counter * par.m
-                );
-                for (uint k = 0; k < p1_slice.length; k++) {
-                    p1_slice[k] = P1[p1_counter * par.m + k];
-                }
-                temp_slice = utils.add_vectors(par, temp_slice, p1_slice);
-                for (uint k = 0; k < temp_slice.length; k++) {
-                    temp[(i * par.o + j) * par.m + k] = temp_slice[k];
-                }
                 p1_counter++;
             }
         }
@@ -141,21 +196,11 @@ contract Mayo {
         uint counter = 0;
         for (uint i = 0; i < par.o; ++i) {
             for (uint j = i; j < par.o; ++j) {
-                bytes memory tempt_slice = new bytes(
-                    tempt.length - (j * (par.n - par.o)) * par.m
-                );
-                for (uint k = 0; k < tempt_slice.length; k++) {
-                    tempt_slice[k] = tempt[(j * (par.n - par.o)) * par.m + k];
-                }
-                bytes memory oil_space_slice = new bytes(
-                    par.oil_space_bytes - i * (par.n - par.o)
-                );
-                for (uint k = 0; k < oil_space_slice.length; k++) {
-                    oil_space_slice[k] = oil_space[i * (par.n - par.o) + k];
-                }
-                bytes memory vec = utils.linear_combination(
-                    tempt_slice,
-                    oil_space_slice,
+                bytes memory vec = _linearCombination(
+                    tempt,
+                    (j * (par.n - par.o)) * par.m,
+                    oil_space,
+                    i * (par.n - par.o),
                     par.n - par.o,
                     par.prime,
                     par.m
@@ -164,33 +209,23 @@ contract Mayo {
                     P2[counter * par.m + k] = vec[k];
                 }
                 if (j != i) {
-                    bytes memory tempt_slice2 = new bytes(
-                        tempt.length - (i * (par.n - par.o)) * par.m
-                    );
-                    for (uint k = 0; k < tempt_slice2.length; k++) {
-                        tempt_slice2[k] = tempt[
-                            (i * (par.n - par.o)) * par.m + k
-                        ];
-                    }
-                    bytes memory oil_space_slice2 = new bytes(
-                        par.oil_space_bytes - j * (par.n - par.o)
-                    );
-                    for (uint k = 0; k < oil_space_slice2.length; k++) {
-                        oil_space_slice2[k] = oil_space[
-                            j * (par.n - par.o) + k
-                        ];
-                    }
-                    bytes memory vec2 = utils.linear_combination(
-                        tempt_slice2,
-                        oil_space_slice2,
+                    bytes memory vec2 = _linearCombination(
+                        tempt,
+                        (i * (par.n - par.o)) * par.m,
+                        oil_space,
+                        j * (par.n - par.o),
                         par.n - par.o,
                         par.prime,
                         par.m
                     );
-                    vec2 = utils.add_vectors(par, vec, vec2);
-                    for (uint k = 0; k < par.m; k++) {
-                        P2[counter * par.m + k] = vec2[k];
-                    }
+                    _addVectorsInPlace(
+                        P2,
+                        counter * par.m,
+                        vec2,
+                        0,
+                        par.prime,
+                        par.m
+                    );
                 }
                 counter++;
             }
@@ -205,7 +240,14 @@ contract Mayo {
         Params.MayoParams memory par,
         bytes memory pk
     ) public view returns (bytes memory) {
-        return utils.reduce(utils.expand(pk, par.p1_bytes), par.prime);
+        bytes memory seed_pk = pk;
+        if (pk.length > par.seed_bytes) {
+            seed_pk = new bytes(par.seed_bytes);
+            for (uint i = 0; i < par.seed_bytes; i++) {
+                seed_pk[i] = pk[i];
+            }
+        }
+        return utils.reduce(utils.expand(seed_pk, par.p1_bytes), par.prime);
     }
 
     function sample_vinegar(
@@ -334,18 +376,14 @@ contract Mayo {
                     ];
                 }
                 if (j == i) {
-                    bytes memory P1P1T_slice = new bytes(
-                        P1P1T.length - (par.m * (i * (par.n - par.o) + j))
-                    );
-                    for (uint k = 0; k < P1P1T_slice.length; k++) {
-                        P1P1T_slice[k] = P1P1T[
-                            par.m * (i * (par.n - par.o) + j) + k
-                        ];
-                    }
-                    P1P1T_slice = utils.add_vectors(
-                        par,
-                        P1P1T_slice,
-                        P1P1T_slice
+                    uint diagOffset = par.m * (i * (par.n - par.o) + j);
+                    _addVectorsInPlace(
+                        P1P1T,
+                        diagOffset,
+                        P1P1T,
+                        diagOffset,
+                        par.prime,
+                        par.m
                     );
                 } else {
                     for (uint k = 0; k < par.m; k++) {
@@ -359,21 +397,11 @@ contract Mayo {
         }
         for (uint i = 0; i < par.n - par.o; ++i) {
             for (uint j = 0; j < par.o; ++j) {
-                bytes memory P1P1T_slice = new bytes(
-                    P1P1T.length - (par.m * i * (par.n - par.o))
-                );
-                for (uint k = 0; k < P1P1T_slice.length; k++) {
-                    P1P1T_slice[k] = P1P1T[i * par.m * (par.n - par.o) + k];
-                }
-                bytes memory oil_space_slice = new bytes(
-                    par.oil_space_bytes - j * (par.n - par.o)
-                );
-                for (uint k = 0; k < oil_space_slice.length; k++) {
-                    oil_space_slice[k] = oil_space[j * (par.n - par.o) + k];
-                }
-                bytes memory vec = utils.linear_combination(
-                    P1P1T_slice,
-                    oil_space_slice,
+                bytes memory vec = _linearCombination(
+                    P1P1T,
+                    i * par.m * (par.n - par.o),
+                    oil_space,
+                    j * (par.n - par.o),
                     par.n - par.o,
                     par.prime,
                     par.m
@@ -386,30 +414,14 @@ contract Mayo {
         for (uint i = 0; i < par.n - par.o; ++i) {
             // P1' part
             for (uint j = 0; j < par.o; j++) {
-                bytes memory bilinear_temp_slice = new bytes(
-                    bilinear_temp.length - (i * par.o + j) * par.m
+                _addVectorsInPlace(
+                    bilinear_temp,
+                    (i * par.o + j) * par.m,
+                    P1,
+                    par.m * (counter + i * par.o + j),
+                    par.prime,
+                    par.m
                 );
-                for (uint k = 0; k < bilinear_temp_slice.length; k++) {
-                    bilinear_temp_slice[k] = bilinear_temp[
-                        (i * par.o + j) * par.m + k
-                    ];
-                }
-                bytes memory P1_slice = new bytes(
-                    P1.length - par.m * (counter + i * par.o + j)
-                );
-                for (uint k = 0; k < P1_slice.length; k++) {
-                    P1_slice[k] = P1[par.m * (counter + i * par.o + j) + k];
-                }
-                bilinear_temp_slice = utils.add_vectors(
-                    par,
-                    bilinear_temp_slice,
-                    P1_slice
-                );
-                for (uint k = 0; k < bilinear_temp_slice.length; k++) {
-                    bilinear_temp[
-                        (i * par.o + j) * par.m + k
-                    ] = bilinear_temp_slice[k];
-                }
             }
         }
 
@@ -513,37 +525,34 @@ contract Mayo {
                 );
             }
         }
-        bytes memory part1 = utils.linear_combination(
+        bytes memory part1 = _linearCombination(
             P1,
+            0,
             products,
+            0,
             p1monomials,
             prime,
             m
         );
-        bytes memory productsSlice = new bytes(products.length - p1monomials);
-        for (uint i = 0; i < productsSlice.length; i++) {
-            productsSlice[i] = products[p1monomials + i];
-        }
-
-        bytes memory part2 = utils.linear_combination(
+        bytes memory part2 = _linearCombination(
             P2,
-            productsSlice,
+            0,
+            products,
+            p1monomials,
             p2monomials,
             prime,
             m
         );
-        bytes memory output = utils.add_vectors(par, part1, part2);
-        return output;
+        return _addVectors(part1, part2, prime, m);
     }
 
     function evaluateP_vinegar(
         Params.MayoParams memory par,
         bytes memory input,
         bytes memory P1
-    ) public view returns (bytes memory) {
-        bytes memory products = new bytes(
-            (par.n - par.o * (par.n - par.o + 1)) / 2
-        );
+    ) public pure returns (bytes memory) {
+        uint vMonomials = ((par.n - par.o) * (par.n - par.o + 1)) / 2;
+        bytes memory products = new bytes(vMonomials);
         uint counter = 0;
         for (uint i = 0; i < par.n - par.o; ++i) {
             for (uint j = i; j < par.n - par.o; ++j) {
@@ -557,10 +566,12 @@ contract Mayo {
             }
         }
         return
-            utils.linear_combination(
+            _linearCombination(
                 P1,
+                0,
                 products,
-                (par.n - par.o * (par.n - par.o + 1)) / 2,
+                0,
+                vMonomials,
                 par.prime,
                 par.m
             );
@@ -737,18 +748,11 @@ contract Mayo {
                     multiplier[ctr] = abi.encodePacked(uint8(1))[0];
 
                     for (uint c = 0; c < par.o; c++) {
-                        bytes memory vec = new bytes(par.m);
-                        bytes memory bilinear_slice = new bytes(
-                            bilinear.length - c * (par.n - par.o) * par.m
-                        );
-                        for (uint k = 0; k < bilinear_slice.length; k++) {
-                            bilinear_slice[k] = bilinear[
-                                c * (par.n - par.o) * par.m + k
-                            ];
-                        }
-                        vec = utils.linear_combination(
-                            bilinear_slice,
+                        bytes memory vec = _linearCombination(
+                            bilinear,
+                            c * (par.n - par.o) * par.m,
                             vinegar,
+                            0,
                             par.n - par.o,
                             par.prime,
                             par.m
@@ -761,42 +765,22 @@ contract Mayo {
                             multiplied
                         );
 
-                        bytes memory linear_slice = new bytes(
-                            linear.length - (i * par.o + c) * par.m
-                        );
-                        for (uint k = 0; k < linear_slice.length; k++) {
-                            linear_slice[k] = linear[
-                                (i * par.o + c) * par.m + k
-                            ];
-                        }
-                        linear_slice = utils.add_vectors(
-                            par,
+                        _addVectorsInPlace(
+                            linear,
+                            (i * par.o + c) * par.m,
                             multiplied,
-                            linear_slice
+                            0,
+                            par.prime,
+                            par.m
                         );
-                        for (uint k = 0; k < linear_slice.length; k++) {
-                            linear[(i * par.o + c) * par.m + k] = linear_slice[
-                                k
-                            ];
-                        }
-                        bytes memory linear_slice2 = new bytes(
-                            linear.length - (j * par.o + c) * par.m
-                        );
-                        for (uint k = 0; k < linear_slice2.length; k++) {
-                            linear_slice2[k] = linear[
-                                (j * par.o + c) * par.m + k
-                            ];
-                        }
-                        linear_slice2 = utils.add_vectors(
-                            par,
+                        _addVectorsInPlace(
+                            linear,
+                            (j * par.o + c) * par.m,
                             multiplied,
-                            linear_slice2
+                            0,
+                            par.prime,
+                            par.m
                         );
-                        for (uint k = 0; k < linear_slice2.length; k++) {
-                            linear[(j * par.o + c) * par.m + k] = linear_slice2[
-                                k
-                            ];
-                        }
                     }
                     ctr++;
                 }
@@ -841,6 +825,20 @@ contract Mayo {
         bytes memory pk_exp,
         bytes calldata sig
     ) public view returns (bool) {
+        if (
+            pk.length != par.pk_bytes ||
+            pk_exp.length != par.p1_bytes ||
+            sig.length != par.seed_bytes + par.n * par.k
+        ) {
+            return false;
+        }
+        // Reject non-canonical signature field elements to prevent malleability
+        for (uint i = par.seed_bytes; i < sig.length; i++) {
+            if (uint8(sig[i]) >= par.prime) {
+                return false;
+            }
+        }
+
         bytes memory digest = message_digest(par, sig, m);
 
         // evaluate P

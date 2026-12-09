@@ -35,6 +35,18 @@ contract Mayo_nay {
         if (commitment != keccak256(abi.encodePacked(message, pk, sig))) {
             return false;
         }
+        if (
+            rowIndex >= par.m ||
+            pk.length != par.pk_bytes ||
+            sig.length != par.seed_bytes + par.n * par.k
+        ) {
+            return false;
+        }
+        for (uint i = par.seed_bytes; i < sig.length; i++) {
+            if (uint8(sig[i]) >= par.prime) {
+                return false;
+            }
+        }
         bytes memory digest = mayo.message_digest(par, sig, message);
         bytes1 targetByte = digest[rowIndex];
         bytes1 result = verify_row(par, pk, sig, rowIndex);
