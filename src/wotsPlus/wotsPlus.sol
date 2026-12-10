@@ -25,11 +25,19 @@ contract WotsPlus {
         }
         uint256 l1 = M.length;
         uint256 l2 = logN(l1*(w-1), w); //log2(l1*(w-1))/log2(w);
+        uint256 l = l1 + l2;
+        if (pk.length != l || sigma.length != l) {
+            return false;
+        }
 
         // Compute checksum C
         uint256 checksum = 0;
         for (uint256 i = 0; i < l1; i++) {
-            checksum += (w - 1 - uint256(M[i]));
+            uint256 mi = uint256(M[i]);
+            if (mi >= w) {
+                return false;
+            }
+            checksum += (w - 1 - mi);
         }
 
         
@@ -41,7 +49,6 @@ contract WotsPlus {
         }
 
         // Concatenate M and C to form B
-        uint256 l = l1 + l2;
         bytes32[] memory B = new bytes32[](l);
         for (uint256 i = 0; i < l1; i++) {
             B[i] = M[i];
